@@ -25,7 +25,7 @@
 
 方法为“术语锁定 + 段落级双语对照 + 机械核验”。四级 PDF 抽取链为 `fitz → pypdf → pdftotext → stdlib`，支持 OCR 文本再摄取、跨页边界处理、长文分块、pid/page 证据回链、数字／单位／符号／公式／引用保护、术语一致性、问答覆盖、输出合同与严格 verify。
 
-未提供 GitHub 凭据，因此未填写或伪造 `GITHUB_URL.txt`，本次不包含公开仓库附加分。
+作品已公开发布至 `https://github.com/Archer-red-applejuice/1111`，`main` 分支包含 `GITHUB_URL.txt`。attempt 126213 的原始 bundle 在此链接发布前提交，未包含该文件；原 attempt 是否补充加分或是否需要重新提交，以平台评审为准，不预先计分。
 
 ## 状态查询
 
