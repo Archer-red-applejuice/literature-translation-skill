@@ -1,0 +1,18 @@
+{
+  "example_only": "Synthetic interface illustration, not a benchmark answer.",
+  "status": "complete",
+  "source_language": "en",
+  "target_language": "zh-CN",
+  "summary": "合成示例的三段文本已全部翻译，并完成术语与记号检查。",
+  "answers": [
+    {
+      "question": "Method A 在 5 K 下是否降低误差？请给出原文证据。",
+      "answer": "没有。原文明确称 Method A 在 5 K 下并未降低误差。",
+      "evidence_pids": ["P000002"],
+      "evidence": [{"pid": "P000002", "quote": "Method A did not reduce error at 5 K [1]."}]
+    }
+  ],
+  "uncertainty": [],
+  "limitations": ["该合成示例不证明任意真实 PDF 的版式恢复质量。"],
+  "change_log": ["建立合成示例", "逐段翻译", "核验否定、数字和引用"]
+}

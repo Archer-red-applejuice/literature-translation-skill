@@ -1,0 +1,35 @@
+{
+  "case_id": "FROM_CASE",
+  "status": "complete | partial | blocked",
+  "summary": "Actual completion record",
+  "metadata": {
+    "case_id": "FROM_CASE",
+    "source_language": "en",
+    "target_language": "zh-CN",
+    "sources": [],
+    "extractor": "fitz | pypdf | pdftotext | stdlib-literal | text"
+  },
+  "glossary": [],
+  "translations": [
+    {
+      "pid": "P000001",
+      "sid": "S01",
+      "section": "1. Introduction",
+      "kind": "heading",
+      "pages": [1],
+      "source": "Extracted original",
+      "translation": "Actual model translation",
+      "translation_notes": "Terminology or relation decision",
+      "evidence": {"pid": "P000001", "pages": [1], "quote": "Extracted original", "source_sha256": "GENERATED"},
+      "quality": {"status": "pass | review | fail", "errors": [], "warnings": []}
+    }
+  ],
+  "answers": [],
+  "uncertainty": [],
+  "limitations": [],
+  "sources": [],
+  "verification": {},
+  "contract_check": {},
+  "change_log": [],
+  "artifacts": ["result.json", "bilingual.md", "glossary.json", "verification.json"]
+}

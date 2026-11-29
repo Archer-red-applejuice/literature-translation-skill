@@ -1,0 +1,22 @@
+{
+  "example_only": "Synthetic interface illustration, not a benchmark answer.",
+  "chunk_id": "C001",
+  "translations": [
+    {
+      "pid": "P000001",
+      "translation": "1. 引言",
+      "translation_notes": "章节标题直译，保留编号。"
+    },
+    {
+      "pid": "P000002",
+      "translation": "在 5 K 下，方法 A 并未降低误差 [1]。",
+      "translation_notes": "保留否定、温度及引文；采用规范术语“方法 A”。"
+    },
+    {
+      "pid": "P000003",
+      "translation": "然而，Figure 2 表明，在干燥条件下约有 10% 的改善。",
+      "translation_notes": "保留让步、推测强度、图表号、百分比和条件。"
+    }
+  ],
+  "glossary": []
+}

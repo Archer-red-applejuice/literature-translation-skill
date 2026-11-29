@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Task adaptation and contract fields",
+  "type": "object",
+  "properties": {
+    "status": {"enum": ["complete", "partial", "blocked"]},
+    "source_language": {"type": "string"},
+    "target_language": {"type": "string"},
+    "summary": {"type": "string"},
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["question", "answer", "evidence_pids"],
+        "properties": {
+          "question": {"type": "string"},
+          "answer": {"type": "string"},
+          "evidence_pids": {"type": "array", "items": {"type": "string"}},
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["pid", "quote"],
+              "properties": {"pid": {"type": "string"}, "quote": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
+    "uncertainty": {"type": "array"},
+    "limitations": {"type": "array"},
+    "change_log": {"type": "array"}
+  },
+  "additionalProperties": true,
+  "comment": "Add every original output_contract field with the exact same top-level name."
+}

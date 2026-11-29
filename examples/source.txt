@@ -1,0 +1,5 @@
+1. Introduction
+
+Method A did not reduce error at 5 K [1].
+
+However, Figure 2 suggests approximately 10% improvement under dry conditions.

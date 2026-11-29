@@ -1,0 +1,6 @@
+# No mandatory Python package for text ingest, merging, verification, or rendering.
+# Optional PDF extractors, tried in this order:
+# PyMuPDF (imports as fitz)
+# pypdf
+# System executable: pdftotext
+# Final fallback: Python stdlib support for uncompressed literal PDF text operators.

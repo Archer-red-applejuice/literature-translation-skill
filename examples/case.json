@@ -1,0 +1,7 @@
+{
+  "case_id": "SYNTHETIC-EXAMPLE-NOT-A-BENCHMARK-CASE",
+  "glossary": {"Method A": "方法 A"},
+  "output_contract": {
+    "required": ["case_id", "bilingual_paragraphs", "glossary", "answers", "quality_report"]
+  }
+}
