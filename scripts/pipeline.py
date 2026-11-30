@@ -150,6 +150,48 @@ def extract_task_questions(task_md: str) -> list[str]:
     return list(dict.fromkeys(questions))
 
 
+INSTRUCTION_VERB_RE = re.compile(
+    r"^(?:请(?:\s|务必)?)?(?:翻译|说明|解释|列出|罗列|比较|总结|概括|提取|标注|指出|"
+    r"回答|定位|输出|生成|确保|提供|完成|分析|评估|给出|保留|锁定|统一|检查|核验|"
+    r"生成|交付|覆盖|包含|对应|写入|维护|不要|不得|需|需要|要求)",
+    re.I,
+)
+
+
+def extract_task_instructions(task_md: str) -> list[dict[str, Any]]:
+    """Extract non-question task instructions so every requirement gets a disposition.
+
+    Questions are handled separately by ``extract_task_questions``; explicit list
+    items and action-verb lines become instruction entries the Agent must close
+    out in ``extra.json.requirements`` before the result may be marked complete.
+    """
+    question_set = set(extract_task_questions(task_md))
+    instructions: list[dict[str, Any]] = []
+    in_code_fence = False
+    for raw in task_md.splitlines():
+        line = raw.strip()
+        if line.startswith("```"):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence or not line or line.startswith("#"):
+            continue
+        is_list_item = bool(re.match(r"^\s*(?:[-*+]|\d+[.)])\s*", line))
+        plain = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", line).replace("**", "").strip()
+        normalized = normalize_question(plain)
+        if normalized in question_set:
+            continue
+        if not plain:
+            continue
+        if is_list_item or INSTRUCTION_VERB_RE.search(plain):
+            instructions.append({
+                "id": f"R{len(instructions) + 1:03d}",
+                "kind": "instruction",
+                "text": plain,
+                "normalized": normalized,
+            })
+    return instructions
+
+
 def extract_contract_fields(contract: Any) -> list[str]:
     """Extract top-level original field names without inventing contract fields."""
     reserved = {"description", "title", "type", "additionalProperties", "$schema", "version"}
@@ -382,6 +424,25 @@ def join_lines(lines: Iterable[str]) -> str:
     return re.sub(r"\s+", " ", output).strip()
 
 
+def join_lines_layout(lines: Iterable[str]) -> str:
+    return "\n".join(line.strip() for line in lines if line.strip())
+
+
+def looks_like_table(layout_text: str) -> bool:
+    """Detect pipe/tab tables or multi-line fixed-width column blocks."""
+    if " | " in layout_text or "\t" in layout_text:
+        return True
+    lines = [line for line in layout_text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return False
+    matching = 0
+    for line in lines:
+        cells = [cell for cell in re.split(r"\s{3,}", line.strip()) if cell]
+        if len(cells) >= 3:
+            matching += 1
+    return matching >= 2
+
+
 def page_blocks(lines: list[str]) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     buf: list[str] = []
@@ -391,17 +452,24 @@ def page_blocks(lines: list[str]) -> list[dict[str, Any]]:
         nonlocal buf, start
         text = join_lines(buf)
         if text:
-            blocks.append({"text": text, "start_line": start, "end_line": end})
+            blocks.append({"text": text, "layout_text": join_lines_layout(buf),
+                           "start_line": start, "end_line": end})
         buf = []
 
     for i, line in enumerate(lines, 1):
         if not line.strip():
             flush(i - 1)
             continue
-        is_edge_block = bool(HEADING_RE.match(line.strip()) or CAPTION_RE.match(line.strip()))
+        stripped = line.strip()
+        # A multi-column row must not be mistaken for a numbered section heading.
+        heading_like = bool(HEADING_RE.match(stripped)) and not (
+            len([cell for cell in re.split(r"\s{3,}", stripped) if cell]) >= 3
+        )
+        is_edge_block = bool(heading_like or CAPTION_RE.match(stripped))
         if is_edge_block:
             flush(i - 1)
-            blocks.append({"text": line.strip(), "start_line": i, "end_line": i})
+            blocks.append({"text": stripped, "layout_text": stripped,
+                           "start_line": i, "end_line": i})
             continue
         if not buf:
             start = i
@@ -451,6 +519,49 @@ def token_occurrences(text: str, token: str) -> int:
     return text.count(token)
 
 
+CANDIDATE_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "these", "those", "which",
+    "where", "when", "into", "their", "were", "have", "been", "will", "would",
+    "could", "should", "than", "then", "there", "here", "also", "using", "used",
+    "based", "between", "during", "after", "before", "other", "each", "more",
+    "such", "table", "figure", "section", "page", "results", "methods",
+    "introduction", "conclusion", "abstract", "references", "journal", "doi",
+    "https", "http", "www", "number", "value",
+}
+ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}\b")
+ROMAN_NUMERAL = {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"}
+HYPHEN_TERM_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+){1,3}\b")
+
+
+def extract_candidate_terms(paragraphs: list[dict[str, Any]], max_terms: int = 48) -> list[dict[str, Any]]:
+    """Deterministic candidate terminology so an empty glossary cannot look perfect.
+
+    Acronyms, hyphenated compounds and repeated content words occurring at least
+    twice are surfaced for the Agent to adopt into the glossary or explicitly
+    ignore in ``extra.json.term_dispositions``. This is a review prompt, not a
+    semantic claim.
+    """
+    counts: Counter[tuple[str, str]] = Counter()
+    for para in paragraphs:
+        text = para.get("source", "")
+        for match in ACRONYM_RE.finditer(text):
+            token = match.group(0)
+            if token not in ROMAN_NUMERAL:
+                counts[("acronym", token)] += 1
+        for match in HYPHEN_TERM_RE.finditer(text):
+            counts[("hyphen", match.group(0))] += 1
+        for match in re.finditer(r"\b[a-z][a-z0-9]{4,}\b", text.lower()):
+            token = match.group(0)
+            if token not in CANDIDATE_STOPWORDS:
+                counts[("token", token)] += 1
+    candidates = [
+        {"term": token, "kind": kind, "occurrences": count}
+        for (kind, token), count in counts.items() if count >= 2
+    ]
+    candidates.sort(key=lambda item: (-item["occurrences"], item["kind"], item["term"]))
+    return candidates[:max_terms]
+
+
 def build_paragraphs(pages: list[str], max_pages: int) -> tuple[list[dict[str, Any]], list[str]]:
     warnings: list[str] = []
     omitted = max(0, len(pages) - max_pages)
@@ -472,6 +583,7 @@ def build_paragraphs(pages: list[str], max_pages: int) -> tuple[list[dict[str, A
             warnings.append(f"Page {page_num} has sparse extracted text; verify against the PDF if this is unexpected.")
         for block in page_blocks(lines):
             text = block["text"]
+            layout_text = block.get("layout_text", text)
             is_heading = bool(HEADING_RE.match(text))
             if is_heading:
                 section_id = f"S{len({p['sid'] for p in paragraphs}) + 1:02d}"
@@ -484,7 +596,7 @@ def build_paragraphs(pages: list[str], max_pages: int) -> tuple[list[dict[str, A
                 kind = "caption"
             elif in_references:
                 kind = "reference"
-            elif "\t" in text or " | " in text:
+            elif looks_like_table(layout_text):
                 kind = "table"
             elif any(token in text for token in ("\\frac", "\\sum", "\\int", "$")):
                 kind = "formula"
@@ -511,6 +623,7 @@ def build_paragraphs(pages: list[str], max_pages: int) -> tuple[list[dict[str, A
                     else:
                         joiner = "" if previous["source"].endswith("-") else " "
                         previous["source"] = previous["source"] + joiner + text
+                    previous["layout_source"] = previous.get("layout_source", previous["source"]) + "\n" + layout_text
                     previous["end_page"] = page_num
                     previous["pages"] = list(range(previous["start_page"], page_num + 1))
                     previous["end_line"] = block["end_line"]
@@ -521,7 +634,8 @@ def build_paragraphs(pages: list[str], max_pages: int) -> tuple[list[dict[str, A
             pid = f"P{len(paragraphs) + 1:06d}"
             paragraphs.append({
                 "pid": pid, "sid": section_id, "section": section_title,
-                "kind": kind, "source": text, "source_sha256": sha256_text(text),
+                "kind": kind, "source": text, "layout_source": layout_text,
+                "source_sha256": sha256_text(text),
                 "start_page": page_num, "end_page": page_num, "pages": [page_num],
                 "start_line": block["start_line"], "end_line": block["end_line"],
                 "protected_tokens": protected_tokens(text),
@@ -650,8 +764,13 @@ def run_prepare(args: argparse.Namespace) -> dict[str, Any]:
              "scope_reason": "Default: all extracted units. Edit only to implement an explicit range/exclusion in task.md."}
     write_json(work / "scope.json", scope)
     initial_terms = discover_input_glossary(case_path, case)
-    write_json(work / "glossary.json", {"terms": initial_terms,
-               "policy": "One canonical target per source term. Preserve supplied targets and add domain terms before translating chunks."})
+    candidate_terms = extract_candidate_terms(paragraphs)
+    write_json(work / "candidate_terms.json", {"candidates": candidate_terms})
+    write_json(work / "glossary.json", {"terms": initial_terms, "candidate_terms": candidate_terms,
+               "policy": "One canonical target per source term. Adopt supplied targets and candidate terms, "
+                         "or record an explicit ignore in extra.json.term_dispositions before translating chunks."})
+    task_requirements = extract_task_instructions(task_md)
+    write_json(work / "requirements.json", {"requirements": task_requirements})
     contract = case.get("output_contract")
     contract_fields = extract_contract_fields(contract)
     status = "blocked" if not paragraphs else ("partial" if warnings else "complete")
@@ -663,10 +782,13 @@ def run_prepare(args: argparse.Namespace) -> dict[str, Any]:
         "chunk_count": len(chunks), "chunk_chars": args.chunk_chars,
         "sources": sources, "contract_fields": contract_fields,
         "contract_types": contract_field_types(contract),
-        "task_md": task_md, "warnings": list(dict.fromkeys(warnings)),
-        "next": ["Read task.md and all assigned chunk files", "Pin scope.json and glossary.json",
+        "task_md": task_md, "task_requirements": task_requirements,
+        "candidate_term_count": len(candidate_terms),
+        "warnings": list(dict.fromkeys(warnings)),
+        "next": ["Read task.md, requirements.json and all assigned chunk files",
+                 "Pin scope.json and glossary.json (adopt or explicitly ignore candidate terms)",
                  "Translate each chunk into translations/", "Write extra.json including every output_contract field",
-                 "Run finalize and inspect verification.json"],
+                 "Close every requirement in extra.json.requirements", "Run finalize and inspect verification.json"],
     }
     write_json(work / "prepare.json", prepare)
     return prepare
@@ -808,6 +930,23 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
     out_of_scope = sorted(translated_ids - required - excluded, key=order.get)
     glossary, glossary_conflicts = collect_glossary(work, chunk_drafts)
 
+    candidate_terms = read_json(work / "candidate_terms.json", {}).get("candidates", [])
+    if not isinstance(candidate_terms, list):
+        candidate_terms = []
+    covered_sources = {str(term.get("source", "")).casefold() for term in glossary if term.get("source")}
+    dispositions = extra.get("term_dispositions", [])
+    disposed_terms: set[str] = set()
+    if isinstance(dispositions, list):
+        for item in dispositions:
+            if isinstance(item, dict) and item.get("term"):
+                disposed_terms.add(str(item["term"]).casefold())
+    unresolved_candidates = [
+        {"term": c["term"], "kind": c.get("kind"), "occurrences": c.get("occurrences")}
+        for c in candidate_terms
+        if str(c.get("term", "")).casefold() not in covered_sources
+        and str(c.get("term", "")).casefold() not in disposed_terms
+    ]
+
     quality: dict[str, Any] = {}
     protected_checked = protected_passed = glossary_checked = glossary_passed = 0
     relation_checked = relation_warned = 0
@@ -828,8 +967,6 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
             errors.append("empty_translation")
         if re.match(r"^\s*[\[【]?(?:未译|无法辨读|无法翻译|待翻译|NOT_TRANSLATED|UNTRANSLATED|TRANSLATION_FAILED)\b", target, re.I):
             errors.append("untranslated_or_failed_placeholder")
-        if not translation_notes:
-            errors.append("missing_translation_notes")
         target_language = str(extra.get("target_language", "zh-CN")).lower()
         source_normalized = "".join(character for character in unicodedata.normalize("NFKC", para["source"]).casefold() if character.isalnum())
         target_normalized = "".join(character for character in unicodedata.normalize("NFKC", target).casefold() if character.isalnum())
@@ -849,12 +986,14 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
         if missing_tokens:
             errors.append("missing_or_changed_protected_tokens")
         glossary_missing: list[str] = []
+        applied_glossary: list[str] = []
         for term in glossary:
             source_term, target_term = term["source"], term["target"]
             if source_term and target_term and contains_source_term(para["source"], source_term):
                 glossary_checked += 1
                 if target_term in target:
                     glossary_passed += 1
+                    applied_glossary.append(f"{source_term}→{target_term}")
                 else:
                     glossary_missing.append(f"{source_term}→{target_term}")
         if glossary_missing:
@@ -868,11 +1007,22 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
                     relation_warned += 1
         if marker_missing:
             warnings.append("semantic_marker_requires_review")
+        if not translation_notes:
+            parts: list[str] = []
+            protected = [token for token in para.get("protected_tokens", []) if token]
+            if protected:
+                parts.append(f"保留 {len(protected)} 处科学记号")
+            if applied_glossary:
+                parts.append("术语 " + ", ".join(applied_glossary[:6]))
+            if marker_missing:
+                parts.append("待复核语义关系：" + "、".join(marker_missing))
+            translation_notes = ("；".join(parts) + "。") if parts else "直译；无可复核特殊记号。"
         if pid in out_of_scope:
             warnings.append("outside_required_scope")
         quality[pid] = {
             "status": "fail" if errors else ("review" if warnings else "pass"),
             "errors": errors, "warnings": warnings,
+            "translation_notes": translation_notes,
             "missing_protected_tokens": missing_tokens,
             "missing_glossary_terms": glossary_missing,
             "semantic_markers_to_review": marker_missing,
@@ -881,12 +1031,13 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
     rows = []
     for pid in sorted(translated_ids, key=order.get):
         para, item = para_by_id[pid], latest[pid]
+        raw_target = item.get("translation")
         row = {
             "pid": pid, "sid": para["sid"], "section": para["section"], "kind": para["kind"],
             "pages": para["pages"], "source": para["source"],
-            "translation": item["translation"].strip() if isinstance(item.get("translation"), str) else "",
-            "translation_notes": (item.get("translation_notes", item.get("rationale", "")).strip()
-                                  if isinstance(item.get("translation_notes", item.get("rationale", "")), str) else ""),
+            "layout_source": para.get("layout_source", para["source"]),
+            "translation": raw_target.strip() if isinstance(raw_target, str) else "",
+            "translation_notes": quality[pid].get("translation_notes", ""),
             "evidence": {"pid": pid, "pages": para["pages"], "quote": para["source"],
                          "source_sha256": para["source_sha256"]},
             "quality": quality[pid],
@@ -913,10 +1064,15 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
         "glossary_occurrences_preserved": glossary_passed,
         "glossary_consistency_rate": glossary_passed / glossary_checked if glossary_checked else 1.0,
         "glossary_conflicts": glossary_conflicts,
+        "candidate_terms_total": len(candidate_terms),
+        "candidate_terms_unresolved": unresolved_candidates,
+        "candidate_term_rate": (1.0 - len(unresolved_candidates) / len(candidate_terms))
+                               if candidate_terms else 1.0,
         "semantic_marker_checks": relation_checked,
         "semantic_marker_warnings": relation_warned,
         "failed_pids": sorted(all_errors, key=order.get), "quality": quality,
-        "note": "Semantic-marker checks are heuristic review prompts, not semantic proof.",
+        "note": "Semantic-marker checks are heuristic review prompts, not semantic proof; "
+                "unresolved candidate terms are prompts to adopt or explicitly ignore terminology.",
     }
     incomplete_patterns = ("remain unprocessed", "has no text", "OCR is required", "text extraction failed")
     input_incomplete_warnings = [warning for warning in prepare.get("warnings", [])
@@ -975,6 +1131,31 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
     verification["answer_quote_checks"] = quote_checks
     verification["answer_quote_rate"] = (
         sum(check["found"] for check in quote_checks) / len(quote_checks) if quote_checks else 1.0
+    )
+
+    expected_requirements = prepare.get("task_requirements", [])
+    if not isinstance(expected_requirements, list):
+        expected_requirements = []
+    provided_requirements = extra.get("requirements", extra.get("instructions", []))
+    covered_requirement_ids: set[str] = set()
+    if isinstance(provided_requirements, list):
+        for item in provided_requirements:
+            if isinstance(item, dict):
+                rid = str(item.get("id") or item.get("requirement_id")
+                          or item.get("requirement") or item.get("text") or "")
+                if rid:
+                    covered_requirement_ids.add(rid)
+    requirement_problems: list[str] = []
+    for requirement in expected_requirements:
+        if str(requirement.get("id", "")) not in covered_requirement_ids:
+            requirement_problems.append(
+                f"unaddressed requirement {requirement.get('id')}: {requirement.get('text')}"
+            )
+    verification["expected_requirements"] = expected_requirements
+    verification["requirement_problems"] = requirement_problems
+    verification["requirement_coverage"] = (
+        (len(expected_requirements) - len(requirement_problems)) / len(expected_requirements)
+        if expected_requirements else 1.0
     )
 
     case_id = manifest["case_id"]
@@ -1057,8 +1238,9 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
 
     blocking_issues = bool(
         missing or duplicates or unknown or invalid_scope or draft_read_errors or all_errors
-        or glossary_conflicts or answer_problems or contract_check["missing"]
-        or contract_check["invalid_types"] or input_incomplete_warnings or not rows
+        or glossary_conflicts or answer_problems or requirement_problems
+        or contract_check["missing"] or contract_check["invalid_types"]
+        or input_incomplete_warnings or not rows
     )
     requested_status = str(extra.get("status", "complete"))
     if prepare.get("status") == "blocked" and not rows:
@@ -1078,8 +1260,9 @@ def run_finalize(args: argparse.Namespace) -> dict[str, Any]:
              f"- Scope: {scope.get('scope_reason', '')}", ""]
     for row in rows:
         pages = ",".join(str(page) for page in row["pages"])
+        source_display = row.get("layout_source") if row["kind"] in ("table", "formula") else row["source"]
         notes.extend([f"## {row['pid']} · {row['sid']} · p.{pages} · {row['kind']}", "",
-                      "**Source**", "", row["source"], "", "**Translation / 译文**", "",
+                      "**Source**", "", source_display, "", "**Translation / 译文**", "",
                       row["translation"] or "[未译 / NOT_TRANSLATED]", ""])
         if row["translation_notes"]:
             notes.extend(["**Translation basis / 译法依据**", "", row["translation_notes"], ""])
@@ -1114,7 +1297,8 @@ def run_verify(args: argparse.Namespace) -> dict[str, Any]:
     if result.get("status") != "complete":
         errors.append(f"status is {result.get('status')}, not complete")
     for key in ("missing_pids", "duplicate_pids", "unknown_pids", "failed_pids",
-                "answer_problems", "input_incomplete_warnings", "glossary_conflicts"):
+                "answer_problems", "requirement_problems", "input_incomplete_warnings",
+                "glossary_conflicts"):
         if verification.get(key):
             errors.append(f"unresolved verification.{key}")
     for key in ("coverage", "protected_token_rate", "glossary_consistency_rate", "answer_quote_rate"):

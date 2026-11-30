@@ -13,11 +13,11 @@ description: 将英文学术论文或指定段落翻译为可复核的逐段双�
 2. **翻译而非概述。** 覆盖任务要求的标题、摘要、正文、图题、表题、表头、公式与编号以及引用标记。除任务明确排除外，不得用摘要、改写或大意替代逐段翻译。
 3. **范围一一对应。** `scope.json.required_ids` 中每个 `pid` 必须有一条译文；不得漏段、重复、换号、重排或自造段落。排除范围必须有任务依据并写入 `excluded_ids` 和 `scope_reason`。
 4. **原文不改。** 不修改 `manifest.json` 或 chunk 的 `source`。跨页、跨栏或 OCR 可疑之处在 `uncertainty` 说明；不得将无法辨读内容补成看似确定的事实。
-5. **术语先锁定。** 用户给定术语优先；同一 `source` 只保留一个规范 `target`。标题、摘要、正文、图注、结论使用同一译名。后文新增或修正术语时，必须回查并修订前文；冲突未解决不能标 `complete`。
+5. **术语先锁定。** 用户给定术语优先；同一 `source` 只保留一个规范 `target`。标题、摘要、正文、图注、结论使用同一译名。后文新增或修正术语时，必须回查并修订前文；冲突未解决不能标 `complete`。`candidate_terms.json` 中的候选术语要逐一采纳进 `glossary.json`，或在 `extra.json.term_dispositions` 里说明“忽略”及原因，避免术语表为空时机器指标出现满分假象。
 6. **保护科学记号。** 数字、小数点、正负号、指数、百分比、范围、单位、变量、公式、图表号、公式号、引文编号、DOI 和 URL 原样保留；不得擅自换算单位、改有效数字、把 `[1]` 改成 `[2]` 或丢失否定号。
 7. **关系不降格。** 逐项检查否定、条件、让步、因果、比较、指代与不确定措辞。`only`、 `unless`、 `not`、 `however`、 `may` 等不得漏译或强化；原文是相关性时不得译成因果关系。
-8. **每段可回链。** 每条译文由脚本附带 `pid/sid/pages`、原文和 SHA-256。每条译文写简短 `translation_notes`，说明关键术语、歧义消解或特殊记号处理；无特殊处理时写“直译，保留数字与引用”。
-9. **问题单独回答。** `task.md` 的每个问题在 `extra.json.answers[]` 中有独立条目，`question` 原样照抄，`answer` 先给直接答案，`evidence_pids` 指向支撑段。尽可能增加 `evidence:[{pid,quote}]`，`quote` 从该段原文复制，由 `locate_quote` 核验。未报告就如实写未报告，不能用翻译推测答案。
+8. **每段可回链。** 每条译文由脚本附带 `pid/sid/pages`、原文和 SHA-256。普通段落不必重复写译法说明，程序会依据保护记号、应用术语和待复核语义关系自动生成 `translation_notes`；仅在术语取舍、歧义消解、跨页衔接或特殊记号处理需要说明时，由 Agent 补充具体依据。
+9. **问题单独回答。** `task.md` 的每个问题在 `extra.json.answers[]` 中有独立条目，`question` 原样照抄，`answer` 先给直接答案，`evidence_pids` 指向支撑段。尽可能增加 `evidence:[{pid,quote}]`，`quote` 从该段原文复制，由 `locate_quote` 核验。未报告就如实写未报告，不能用翻译推测答案。除问答外，`requirements.json` 中的每条任务指令（翻译范围、术语、图表、公式、输出文件、指定字段等）也要在 `extra.json.requirements[]` 用对应 `id` 逐条关闭。
 10. **合同同名字段优先。** `prepare.json.contract_fields` 中的每个字段都要在 `extra.json` 顶层以**同名字段**提供语义适配的内容。程序提供常见别名及 captions/tables/equations/references 派生视图，但别名不能替代对具体合同类型的判断。未知字段写 `null`，同时在 `uncertainty` 解释，不得编造内容凑覆盖率。
 11. **状态诚实。** 漏译、证据失败、术语冲突、保护 token 改变或合同缺字段，结果必须保持 `partial`；没有可用译文且输入阻塞时为 `blocked`。语义 marker 未命中是人工复核警告，不应机械判定误译。
 12. **一次 prepare，多次 finalize。** 翻译修订只替换对应 `translations/chunk_*.json` 和 `extra.json`，不要重复抽取。每个 chunk 翻译后立即落盘，避免长文最后丢失全部工作。
@@ -39,11 +39,12 @@ python3 "$SKILL_DIR/scripts/pipeline.py" prepare \
 阅读 `prepare.json`，确认：
 
 - `status`、`warnings`、`extractor`、`pages_seen`；
-- `task_md` 的全部要求和 `contract_fields`；
+- `task_md` 的全部要求、`task_requirements` 和 `contract_fields`；
+- `candidate_term_count` 与 `requirements.json` 中的非问答任务指令；
 - `paragraph_count/chunk_count` 是否在模型请求预算内；
 - 稀疏页、跨页异常、双栏错序、公式或图片表格风险。
 
-分段文件位于 `chunks/chunk_*.json`。每个段落有稳定 `pid`、章节 `sid`、页码、类型、原文、保护 token 和前后文。不要整读超长 `manifest.json`；按 chunk 处理。所有 chunk 合起来覆盖全部段落，程序不会因页均预算而删减高密度章节。
+分段文件位于 `chunks/chunk_*.json`。每个段落有稳定 `pid`、章节 `sid`、页码、类型、原文、`layout_source`、保护 token 和前后文。不要整读超长 `manifest.json`；按 chunk 处理。所有 chunk 合起来覆盖全部段落，程序不会因页均预算而删减高密度章节。表格与公式段落保留 `layout_source` 的换行结构，翻译时保持行列对应。
 
 若 `--max-pages` 截断或页面无文字层，必须保留警告；不得把前 200 页表述为全文。已有 OCR／文本抽取时直接复用：
 
@@ -74,7 +75,7 @@ python3 "$SKILL_DIR/scripts/pipeline.py" prepare \
 }
 ```
 
-先使用输入案例或 `glossary/terminology` JSON/CSV 中给定译名，再扫描标题、摘要、 headings、captions 和高频领域词补充。通用词不必全部入表；重点收录同义易混词、缩略语、核心方法、材料／基因／化合物名称和任务指定术语。
+先使用输入案例或 `glossary/terminology` JSON/CSV 中给定译名，再扫描标题、摘要、 headings、captions 和高频领域词补充。通用词不必全部入表；重点收录同义易混词、缩略语、核心方法、材料／基因／化合物名称和任务指定术语。阅读 `candidate_terms.json`：候选缩略语、连字符术语与重复出现 ≥2 次的内容词，应采纳进 `glossary.json`，或写入 `extra.json.term_dispositions`（`{"term": "...", "action": "ignore", "reason": "..."}`）说明忽略理由。
 
 ### Step 3 — 逐块真实翻译
 
@@ -125,11 +126,17 @@ python3 "$SKILL_DIR/scripts/pipeline.py" prepare \
   "uncertainty": [],
   "limitations": [],
   "change_log": ["建立范围与术语表", "逐块翻译", "修订保护 token 与术语问题"],
+  "requirements": [
+    {"id": "R001", "text": "翻译摘要并保留全部数字", "status": "done"}
+  ],
+  "term_dispositions": [
+    {"term": "et al.", "action": "ignore", "reason": "拉丁缩写不另译"}
+  ],
   "output_contract中要求的其他同名字段": "按原合同语义填写"
 }
 ```
 
-没有问题清单时 `answers` 留空。目标语言默认不能越权覆盖 task；中英互译或多语案例必须按任务设置。`summary` 只描述本次实际完成度，不虚构质量增益或评测分数。
+没有问题清单时 `answers` 留空；没有额外指令时 `requirements` 留空。目标语言默认不能越权覆盖 task；中英互译或多语案例必须按任务设置。`summary` 只描述本次实际完成度，不虚构质量增益或评测分数。
 
 ### Step 5 — 合并与机器核验
 
@@ -145,14 +152,18 @@ python3 "$SKILL_DIR/scripts/pipeline.py" verify \
 - `coverage = 1.0`，且 `missing_pids/duplicate_pids/unknown_pids` 为空；
 - `protected_token_rate = 1.0`；
 - `glossary_consistency_rate = 1.0`，且 `glossary_conflicts` 为空；
+- `requirement_coverage = 1.0`，`requirement_problems` 为空；
 - `contract_check.coverage = 1.0`；
-- 所有答案证据 pid 有效，所给 quote 均通过定位核验。
+- 所有答案证据 pid 有效，所给 quote 均通过定位核验；
+- `candidate_terms_unresolved` 为空或全部显式处置（该指标是术语补充提示，不单独立即判错）。
 
 逐条处理 `verification.json`：
 
 - `missing_or_changed_protected_tokens`：回到 chunk 原文逐项恢复数字、单位、公式或引用；
 - `canonical_glossary_not_applied`：使用规范译名或说明为何该处不适用，不能只改检查器；
 - `semantic_marker_requires_review`：人工比较原句与译文，确认存在其他正确译法后可保留，并在 notes/uncertainty 解释；
+- `requirement_problems`：在 `extra.json.requirements[]` 用对应 `id` 补齐完成状态；
+- `candidate_terms_unresolved`：采纳进术语表或在 `term_dispositions` 说明忽略；
 - `contract_check.missing`：在 `extra.json` 用合同同名字段补齐真实内容；
 - `answer_problems`：替换错误 pid 或从原文复制可定位 quote。
 
@@ -169,7 +180,7 @@ python3 "$SKILL_DIR/scripts/pipeline.py" verify \
 
 ## 三、预算与降级
 
-64 次模型请求、900 秒、单次回复 16384 token 下，优先顺序为：任务范围与合同 → 所有必需段落的可用译文 → 数字公式引用保护 → 术语一致 → 逐段译法说明 → 语言润色。一个 chunk 一次模型写入；多个短 chunk 可在同次请求中合并写入多个文件。预计超预算时先保存部分结果并 finalize，明确缺失 pid，不得删范围伪称全文。
+64 次模型请求、900 秒、单次回复 16384 token 下，优先顺序为：任务范围与合同 → 所有必需段落的可用译文 → 数字公式引用保护 → 术语一致 → 关键段落译法说明 → 语言润色。普通段落译法说明由程序自动生成，不占用模型预算；一个 chunk 一次模型写入，多个短 chunk 可在同次请求中合并写入多个文件。预计超预算时先保存部分结果并 finalize，明确缺失 pid，不得删范围伪称全文。
 
 扫描件无文字层时使用环境 OCR 工具与 `pdftoppm`；无 OCR 则提交 `blocked`，不要猜论文内容。双栏串行、公式乱码、图片表格或混合语言无法可靠处理时，渲染相关页进行视觉核对并保留 warning。环境工具缺失是运行问题，材料缺字是输入问题，二者分别记录。
 

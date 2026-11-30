@@ -9,6 +9,8 @@
 - 输入术语表继承、全篇唯一译名、出现位置索引和冲突检测。
 - 数字、单位、公式、变量、图表编号、引用、DOI/URL 的原样保留检查。
 - 否定、条件、让步、因果与不确定措辞的人工复核清单。
+- 任务指令台账（`requirements.json`）与候选术语抽取（`candidate_terms.json`），避免空术语表“满分假象”。
+- 表格与公式段落保留 `layout_source` 换行结构，多列数字行不再误判为章节标题。
 - 逐段双语 Markdown、结构化 JSON、规范词汇表和独立验证报告。
 - 原始 `output_contract` 同名字段优先，常见别名映射与图注／表格／公式／参考文献派生视图。
 
@@ -39,6 +41,8 @@ python3 "$SKILL_DIR/scripts/pipeline.py" verify --result /app/output/result.json
 | coverage | 1.0 | 必需 pid 的翻译覆盖率 |
 | protected_token_rate | 1.0 | 抽取出的科学记号按出现次数保留率 |
 | glossary_consistency_rate | 1.0 | 原文出现锁定术语时译文采用规范译名的比例 |
+| requirement_coverage | 1.0 | task 非问答指令在 `requirements[]` 中关闭的比例 |
+| candidate_term_rate | 1.0 | 候选术语被采纳或显式忽略的比例（术语补充提示） |
 | answer_quote_rate | 1.0 | 已提供答案 quote 的归一化定位通过率 |
 | contract coverage | 1.0 | 原始合同字段具有非 null 内容的比例 |
 

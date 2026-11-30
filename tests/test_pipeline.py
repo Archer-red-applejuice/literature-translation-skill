@@ -321,6 +321,57 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(flattened, [p["pid"] for p in manifest["paragraphs"]])
         self.assertGreater(report["chunk_count"], 1)
 
+    def test_table_layout_preserved_and_detected(self):
+        text = "Col A   Col B   Col C\n1.0   2.0   3.0\n4.0   5.0   6.0"
+        manifest = self.prepare(text)
+        para = manifest["paragraphs"][0]
+        self.assertEqual(para["kind"], "table")
+        self.assertIn("\n", para["layout_source"])
+        self.assertIn("Col A", para["layout_source"])
+
+    def test_empty_notes_auto_generated(self):
+        self.prepare("A simple sentence.")
+        pid = self.manifest["paragraphs"][0]["pid"]
+        chunk = self.manifest["chunks"][0]
+        pipeline.write_json(self.work / chunk["translation_file"], {
+            "chunk_id": chunk["chunk_id"],
+            "translations": [{"pid": pid, "translation": "一个简单的句子。", "translation_notes": ""}],
+        })
+        pipeline.write_json(self.work / "extra.json", {"status": "complete"})
+        result = self.finalize()
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["translations"][0]["translation_notes"], "直译；无可复核特殊记号。")
+
+    def test_candidate_terms_reported(self):
+        self.prepare("The transformer model uses a transformer encoder. LSTM and LSTM are compared.")
+        prepare = pipeline.read_json(self.work / "prepare.json")
+        self.assertGreaterEqual(prepare["candidate_term_count"], 1)
+        candidates = pipeline.read_json(self.work / "candidate_terms.json")["candidates"]
+        self.assertTrue(any(c["term"] == "transformer" for c in candidates))
+        self.assertTrue(any(c["term"] == "LSTM" for c in candidates))
+
+    def test_unaddressed_instruction_blocks_complete(self):
+        (self.root / "task.md").write_text("- 翻译摘要并保留全部数字\n", encoding="utf-8")
+        self.prepare("The result was 5 K.")
+        pid = self.manifest["paragraphs"][0]["pid"]
+        self.translate({pid: "结果为 5 K。"})
+        result = self.finalize()
+        self.assertTrue(result["verification"]["requirement_problems"])
+        self.assertEqual(result["status"], "partial")
+
+    def test_addressed_instruction_allows_complete(self):
+        (self.root / "task.md").write_text("- 翻译摘要并保留全部数字\n", encoding="utf-8")
+        self.prepare("The result was 5 K.")
+        pid = self.manifest["paragraphs"][0]["pid"]
+        self.translate({pid: "结果为 5 K。"})
+        pipeline.write_json(self.work / "extra.json", {
+            "status": "complete",
+            "requirements": [{"id": "R001", "text": "翻译摘要并保留全部数字", "status": "done"}],
+        })
+        result = self.finalize()
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["verification"]["requirement_coverage"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
